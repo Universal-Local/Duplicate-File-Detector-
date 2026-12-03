@@ -1,8 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-from PyInstaller.utils.hooks import collect_submodules
-
-hidden_imports = collect_submodules('PySide6') + ['send2trash']
+hidden_imports = [
+    'PySide6.QtCore',
+    'PySide6.QtGui',
+    'PySide6.QtWidgets',
+    'shiboken6',
+    'send2trash',
+    'send2trash.exceptions',
+    'send2trash.util',
+    'send2trash.win',
+    'send2trash.win.legacy',
+]
 
 a = Analysis(
     ['main.py'],
@@ -13,7 +21,19 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['unittest', 'test', 'tests'],
+    excludes=[
+        'unittest',
+        'test',
+        'tests',
+        'tkinter',
+        'PySide6.QtWebEngineCore',
+        'PySide6.QtWebEngineWidgets',
+        'PySide6.QtWebEngineQuick',
+        'PySide6.QtPdf',
+        'PySide6.Qt3DCore',
+        'PySide6.QtQuick',
+        'PySide6.QtQml',
+    ],
     noarchive=False,
     optimize=0,
 )

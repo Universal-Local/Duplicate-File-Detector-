@@ -24,9 +24,10 @@ class DuplicateCard(QFrame):
     selection_changed = Signal(bool, dict)      # (checked: bool, file_data: dict)
     set_as_keep_requested = Signal(dict)        # (file_data: dict)
 
-    def __init__(self, file_data: dict, parent=None):
+    def __init__(self, file_data: dict, selected_for_delete: bool = True, parent=None):
         super().__init__(parent)
         self.file_data = file_data
+        self._initial_selected = selected_for_delete
         self.setup_ui()
 
     def setup_ui(self) -> None:
@@ -90,8 +91,7 @@ class DuplicateCard(QFrame):
         if not is_keep:
             self.checkbox = QCheckBox()
             self.checkbox.setToolTip("Mark for deletion")
-            # Default to checked for deletion if status is Duplicate
-            self.checkbox.setChecked(True)
+            self.checkbox.setChecked(self._initial_selected)
             self.checkbox.toggled.connect(
                 lambda checked: self.selection_changed.emit(checked, self.file_data)
             )

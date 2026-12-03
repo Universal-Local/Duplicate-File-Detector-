@@ -29,6 +29,7 @@ def recycle_single_file(
     file_data: Dict[str, Any],
     protected_paths: Optional[Set[str]] = None,
     verify_identity_hash: bool = True,
+    require_identity_hash: bool = False,
 ) -> DeletionResult:
     """Move a single duplicate file to the Windows Recycle Bin after strict validation.
 
@@ -37,6 +38,7 @@ def recycle_single_file(
                    'mtime', 'status', 'sha256'.
         protected_paths: Set of normalized paths that must NEVER be deleted (e.g. kept copies).
         verify_identity_hash: Whether to perform pre-recycle cryptographic hash verification.
+        require_identity_hash: If True, reject deletion when 'sha256' is absent or empty.
 
     Returns:
         DeletionResult indicating success/failure, freed bytes, and error message.
@@ -50,6 +52,7 @@ def recycle_single_file(
         )
 
     norm_path = os.path.normpath(os.path.abspath(raw_path))
+    norm_case_path = os.path.normcase(norm_path)
 
     # Safety Guard 1: Retained copy protection
     if file_data.get("status") == "Keep":
@@ -59,12 +62,17 @@ def recycle_single_file(
             error_message="Cannot delete: this file is designated as the retained copy.",
         )
 
-    if protected_paths and norm_path in protected_paths:
-        return DeletionResult(
-            file_path=norm_path,
-            success=False,
-            error_message="Cannot delete: file is in the protected retention list.",
-        )
+    if protected_paths:
+        norm_protected = {
+            os.path.normcase(os.path.normpath(os.path.abspath(p)))
+            for p in protected_paths
+        }
+        if norm_case_path in norm_protected:
+            return DeletionResult(
+                file_path=norm_path,
+                success=False,
+                error_message="Cannot delete: file is in the protected retention list.",
+            )
 
     # Safety Guard 2: File existence and regular file verification
     if not os.path.exists(norm_path):
@@ -113,14 +121,22 @@ def recycle_single_file(
         )
 
     # Safety Guard 4: Cryptographic identity verification (Complete SHA-256 for all files)
-    expected_sha256 = file_data.get("sha256")
+    expected_sha256 = (file_data.get("sha256") or "").strip()
+    if require_identity_hash and not expected_sha256:
+        return DeletionResult(
+            file_path=norm_path,
+            success=False,
+            error_message="Missing scan SHA-256 digest: cannot verify file identity before deletion.",
+        )
+
     if verify_identity_hash and expected_sha256:
         current_hash = compute_sha256(
             norm_path,
+            max_bytes=None,
             expected_size=current_stat.st_size,
             expected_mtime=current_stat.st_mtime,
         )
-        if current_hash != expected_sha256:
+        if not current_hash or current_hash.lower() != expected_sha256.lower():
             return DeletionResult(
                 file_path=norm_path,
                 success=False,
@@ -166,6 +182,7 @@ def recycle_files(
     progress_cb: Optional[ProgressCallback] = None,
     cancel_cb: Optional[CancelCallback] = None,
     verify_identity_hash: bool = True,
+    require_identity_hash: bool = False,
 ) -> Tuple[List[DeletionResult], int, int]:
     """Recycle multiple files in sequence with live progress and cancellation."""
     results: List[DeletionResult] = []
@@ -173,7 +190,10 @@ def recycle_files(
     succeeded_count = 0
     total_freed_bytes = 0
 
-    norm_protected = {os.path.normpath(p) for p in (protected_paths or set())}
+    norm_protected = {
+        os.path.normcase(os.path.normpath(os.path.abspath(p)))
+        for p in (protected_paths or set())
+    }
 
     for idx, file_data in enumerate(files_to_delete, start=1):
         if cancel_cb and cancel_cb():
@@ -187,6 +207,7 @@ def recycle_files(
             file_data,
             protected_paths=norm_protected,
             verify_identity_hash=verify_identity_hash,
+            require_identity_hash=require_identity_hash,
         )
         results.append(result)
 

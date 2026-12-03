@@ -103,38 +103,41 @@ class ArchiveView(QWidget):
     def add_record(self, folder_path: str, stats_desc: str, date_str: str) -> None:
         """Add a completed scan entry to the history log."""
         if not self.history_records:
-            # Clear empty frame
+            # Clear empty frame and add bottom stretch once
             while self.list_layout.count():
                 item = self.list_layout.takeAt(0)
                 if item.widget():
                     item.widget().deleteLater()
+            self.list_layout.addStretch()
 
         record = {"folder": folder_path, "stats": stats_desc, "date": date_str}
         self.history_records.append(record)
 
         card = QFrame()
+        card.setObjectName("archiveCard")
         card.setStyleSheet("""
-            QFrame {
+            QFrame#archiveCard {
                 background-color: #202226;
                 border: 1px solid #34373e;
                 border-radius: 8px;
-                padding: 12px;
             }
         """)
         layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(4)
 
         top_row = QHBoxLayout()
         folder_lbl = QLabel(folder_path)
+        folder_lbl.setWordWrap(True)
         folder_lbl.setStyleSheet("color: white; font-weight: bold; font-size: 13px; border: none;")
         date_lbl = QLabel(date_str)
         date_lbl.setStyleSheet("color: #858991; font-size: 11px; border: none;")
-        top_row.addWidget(folder_lbl)
-        top_row.addStretch()
+        top_row.addWidget(folder_lbl, 1)
         top_row.addWidget(date_lbl)
         layout.addLayout(top_row)
 
         stats_lbl = QLabel(stats_desc)
+        stats_lbl.setWordWrap(True)
         stats_lbl.setStyleSheet("color: #b5b7bd; font-size: 12px; border: none;")
         layout.addWidget(stats_lbl)
 

@@ -32,13 +32,17 @@ class ResultsContainer(QWidget):
 
     # Forward delete request for MainWindow / DeleteWorker handling
     delete_requested = Signal(list)
+    scan_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.duplicate_groups: List[DuplicateGroup] = []
+        self.current_stats: Optional[ScanStats] = None
         self.selected_files: Dict[str, Dict[str, Any]] = {}
         self.group_card_widgets: Dict[str, List[DuplicateCard]] = {}
         self.group_frames: Dict[str, QFrame] = {}
+        self._active_folder_name: str = ""
+        self._active_folder_path: str = ""
         self.setup_ui()
 
     def setup_ui(self) -> None:
@@ -59,9 +63,63 @@ class ResultsContainer(QWidget):
 
         self.subtitle = QLabel("Select a folder to start scanning for duplicate files.")
         self.subtitle.setStyleSheet("color: #92959c; font-size: 13px;")
+        self.subtitle.setWordWrap(True)
         header_layout.addWidget(self.subtitle)
 
         main_layout.addWidget(self.header_widget)
+
+        # Active Folder Bar
+        self.folder_bar = QFrame()
+        self.folder_bar.setObjectName("folderBar")
+        self.folder_bar.setStyleSheet("""
+            QFrame#folderBar {
+                background-color: #202226;
+                border: 1px solid #34373e;
+                border-radius: 8px;
+            }
+            QPushButton#scanFolderBtn {
+                background-color: #3d7bf0;
+                color: white;
+                border: none;
+                border-radius: 6px;
+                padding: 7px 16px;
+                font-size: 13px;
+                font-weight: bold;
+            }
+            QPushButton#scanFolderBtn:hover:!disabled {
+                background-color: #508cf7;
+            }
+            QPushButton#scanFolderBtn:disabled {
+                background-color: #34373e;
+                color: #656870;
+            }
+        """)
+        folder_bar_layout = QHBoxLayout(self.folder_bar)
+        folder_bar_layout.setContentsMargins(14, 10, 14, 10)
+        folder_bar_layout.setSpacing(12)
+
+        folder_info_layout = QVBoxLayout()
+        folder_info_layout.setSpacing(2)
+
+        self.folder_name_label = QLabel("No folder selected")
+        self.folder_name_label.setStyleSheet("color: white; font-size: 14px; font-weight: bold; border: none;")
+        folder_info_layout.addWidget(self.folder_name_label)
+
+        self.folder_path_label = QLabel("")
+        self.folder_path_label.setStyleSheet("color: #92959c; font-size: 12px; border: none;")
+        self.folder_path_label.setWordWrap(True)
+        folder_info_layout.addWidget(self.folder_path_label)
+
+        folder_bar_layout.addLayout(folder_info_layout, 1)
+
+        self.scan_folder_btn = QPushButton("Scan Folder")
+        self.scan_folder_btn.setObjectName("scanFolderBtn")
+        self.scan_folder_btn.setEnabled(False)
+        self.scan_folder_btn.clicked.connect(self.scan_requested.emit)
+        folder_bar_layout.addWidget(self.scan_folder_btn)
+
+        self.folder_bar.setVisible(False)
+        main_layout.addWidget(self.folder_bar)
 
         # Progress Panel (Hidden by default, displayed during active scans)
         self.progress_panel = ProgressPanel()
@@ -148,6 +206,31 @@ class ResultsContainer(QWidget):
         # Show initial empty state
         self.show_empty_state()
 
+    def set_active_folder(
+        self,
+        folder_name: str,
+        folder_path: str,
+        can_scan: bool = True,
+        is_scanning: bool = False,
+        has_results: bool = False,
+    ) -> None:
+        """Update the active folder banner and scan button state."""
+        self._active_folder_name = folder_name
+        self._active_folder_path = folder_path
+        self.folder_name_label.setText(folder_name)
+        self.folder_path_label.setText(folder_path)
+        self.folder_bar.setVisible(bool(folder_path))
+
+        if is_scanning:
+            self.scan_folder_btn.setText("Scanning...")
+            self.scan_folder_btn.setEnabled(False)
+        elif has_results:
+            self.scan_folder_btn.setText("Rescan Folder")
+            self.scan_folder_btn.setEnabled(can_scan)
+        else:
+            self.scan_folder_btn.setText("Scan Folder")
+            self.scan_folder_btn.setEnabled(can_scan)
+
     def clear_content_area(self) -> None:
         """Remove all existing child widgets from the scroll layout."""
         self.group_card_widgets.clear()
@@ -166,8 +249,11 @@ class ResultsContainer(QWidget):
         message: str = "Choose a folder from the sidebar or click '+ Add Folder' to begin scanning.",
         heading: str = "Duplicate Detection",
         subtitle: str = "Select a folder to start scanning for duplicate files.",
+        show_scan_cta: bool = False,
     ) -> None:
-        """Display placeholder when no scan has been performed."""
+        """Display placeholder when no scan has been performed or no duplicates found."""
+        self.progress_panel.setVisible(False)
+        self.duplicate_groups = []
         self.clear_content_area()
         self.heading.setText(heading)
         self.subtitle.setText(subtitle)
@@ -175,12 +261,13 @@ class ResultsContainer(QWidget):
         self.action_bar.update_selection([])
 
         empty_frame = QFrame()
+        empty_frame.setObjectName("emptyStateFrame")
         empty_frame.setStyleSheet("""
-            QFrame {
+            QFrame#emptyStateFrame {
                 background-color: #202226;
                 border: 1px dashed #34373e;
                 border-radius: 12px;
-                padding: 40px;
+                padding: 36px;
             }
         """)
         empty_layout = QVBoxLayout(empty_frame)
@@ -200,39 +287,151 @@ class ResultsContainer(QWidget):
         msg_label = QLabel(message)
         msg_label.setStyleSheet("color: #92959c; font-size: 13px; border: none;")
         msg_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        msg_label.setWordWrap(True)
         empty_layout.addWidget(msg_label)
+
+        if show_scan_cta:
+            cta_btn = QPushButton("Scan This Folder")
+            cta_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #3d7bf0;
+                    color: white;
+                    border: none;
+                    border-radius: 6px;
+                    padding: 9px 22px;
+                    font-size: 13px;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #508cf7;
+                }
+            """)
+            cta_btn.clicked.connect(self.scan_requested.emit)
+            empty_layout.addWidget(cta_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.results_layout.addWidget(empty_frame)
         self.results_layout.addStretch()
 
-    def show_scanning_state(self, folder_path: str) -> None:
+    def show_folder_ready_state(self, folder_name: str, folder_path: str) -> None:
+        """Display folder-specific ready state before a scan has been run."""
+        self.current_stats = None
+        self.set_active_folder(
+            folder_name=folder_name,
+            folder_path=folder_path,
+            can_scan=True,
+            is_scanning=False,
+            has_results=False,
+        )
+        self.show_empty_state(
+            title=f"Ready to Scan {folder_name}",
+            message=f"Click 'Scan Folder' to scan for duplicate files in:\n{folder_path}",
+            heading="Duplicate Detection",
+            subtitle=f"{folder_name} — {folder_path}",
+            show_scan_cta=True,
+        )
+
+    def show_missing_folder_state(self, folder_name: str, folder_path: str, reason: str) -> None:
+        """Gracefully display an error card when a folder is missing or inaccessible."""
+        self.progress_panel.setVisible(False)
+        self.duplicate_groups = []
+        self.current_stats = None
+        self.clear_content_area()
+        self.set_active_folder(
+            folder_name=folder_name,
+            folder_path=folder_path,
+            can_scan=False,
+            is_scanning=False,
+            has_results=False,
+        )
+        self.heading.setText("Duplicate Detection")
+        self.subtitle.setText(f"{folder_name} unavailable — {folder_path}")
+        self.batch_toolbar.setVisible(False)
+        self.action_bar.update_selection([])
+
+        warn_frame = QFrame()
+        warn_frame.setObjectName("missingFolderFrame")
+        warn_frame.setStyleSheet("""
+            QFrame#missingFolderFrame {
+                background-color: #2c2320;
+                border: 1px solid #6b4c35;
+                border-radius: 10px;
+                padding: 25px;
+            }
+        """)
+        warn_layout = QVBoxLayout(warn_frame)
+        warn_layout.setSpacing(10)
+
+        warn_title = QLabel(f"Cannot Access {folder_name}")
+        warn_title.setStyleSheet("color: #f6c177; font-size: 16px; font-weight: bold; border: none;")
+        warn_layout.addWidget(warn_title)
+
+        warn_text = QLabel(
+            f"{reason}\n\nYou can select another section or use '+ Add Folder' to choose an accessible directory."
+        )
+        warn_text.setStyleSheet("color: #e8e8e8; font-size: 13px; border: none;")
+        warn_text.setWordWrap(True)
+        warn_layout.addWidget(warn_text)
+
+        self.results_layout.addWidget(warn_frame)
+        self.results_layout.addStretch()
+
+    def show_scanning_state(self, folder_path: str, reset_progress: bool = True) -> None:
         """Prepare UI for an active scan."""
+        self.duplicate_groups = []
         self.clear_content_area()
         self.heading.setText("Scanning in Progress...")
         self.subtitle.setText(f"Scanning target: {folder_path}")
         self.batch_toolbar.setVisible(False)
         self.action_bar.update_selection([])
-        self.progress_panel.reset()
+        if self._active_folder_path:
+            self.set_active_folder(
+                folder_name=self._active_folder_name or os.path.basename(folder_path) or folder_path,
+                folder_path=folder_path,
+                can_scan=False,
+                is_scanning=True,
+                has_results=False,
+            )
+        if reset_progress:
+            self.progress_panel.reset()
         self.progress_panel.setVisible(True)
 
     def show_cancelled_state(self, stats: Optional[ScanStats] = None) -> None:
         """Display message after user cancels a scan."""
         self.progress_panel.setVisible(False)
         scanned_count = stats.total_files_scanned if stats else 0
+        if self._active_folder_path:
+            self.set_active_folder(
+                folder_name=self._active_folder_name,
+                folder_path=self._active_folder_path,
+                can_scan=True,
+                is_scanning=False,
+                has_results=False,
+            )
         self.show_empty_state(
             title="Scan Cancelled by User",
             message=f"The scan was stopped early. {scanned_count:,} files were examined.",
             heading="Scan Cancelled",
             subtitle=f"Scan aborted after inspecting {scanned_count:,} files.",
+            show_scan_cta=bool(self._active_folder_path),
         )
 
     def show_error_state(self, error_message: str) -> None:
         """Display error alert if a scan failed."""
         self.progress_panel.setVisible(False)
+        self.duplicate_groups = []
         self.clear_content_area()
         self.heading.setText("Scan Failed")
         self.subtitle.setText("An unexpected error occurred during the scan.")
         self.batch_toolbar.setVisible(False)
+        self.action_bar.update_selection([])
+        if self._active_folder_path:
+            self.set_active_folder(
+                folder_name=self._active_folder_name,
+                folder_path=self._active_folder_path,
+                can_scan=True,
+                is_scanning=False,
+                has_results=False,
+            )
 
         error_frame = QFrame()
         error_frame.setStyleSheet("""
@@ -258,11 +457,26 @@ class ResultsContainer(QWidget):
         self.results_layout.addWidget(error_frame)
         self.results_layout.addStretch()
 
-    def set_results(self, duplicate_groups: List[DuplicateGroup], stats: ScanStats) -> None:
-        """Populate the container with actual duplicate groups found by the scanner."""
+    def set_results(
+        self,
+        duplicate_groups: List[DuplicateGroup],
+        stats: ScanStats,
+        selected_paths: Optional[Set[str]] = None,
+    ) -> None:
+        """Populate the container with duplicate groups found by the scanner."""
         self.progress_panel.setVisible(False)
-        self.duplicate_groups = duplicate_groups
+        self.current_stats = stats
         self.clear_content_area()
+        self.duplicate_groups = duplicate_groups
+
+        if self._active_folder_path:
+            self.set_active_folder(
+                folder_name=self._active_folder_name,
+                folder_path=self._active_folder_path,
+                can_scan=True,
+                is_scanning=False,
+                has_results=True,
+            )
 
         if not duplicate_groups:
             self.show_empty_state(
@@ -286,7 +500,7 @@ class ResultsContainer(QWidget):
 
         # Build duplicate group frames
         for index, group in enumerate(duplicate_groups, start=1):
-            group_frame = self._create_group_frame(index, group)
+            group_frame = self._create_group_frame(index, group, selected_paths=selected_paths)
             self.group_frames[group.group_id] = group_frame
             self.results_layout.addWidget(group_frame)
 
@@ -295,7 +509,12 @@ class ResultsContainer(QWidget):
         # Update action bar with initially marked duplicates
         self.action_bar.update_selection(list(self.selected_files.values()))
 
-    def _create_group_frame(self, index: int, group: DuplicateGroup) -> QFrame:
+    def _create_group_frame(
+        self,
+        index: int,
+        group: DuplicateGroup,
+        selected_paths: Optional[Set[str]] = None,
+    ) -> QFrame:
         """Create visual group frame containing the header and duplicate file cards."""
         group_frame = QFrame()
         group_frame.setObjectName("groupFrame")
@@ -337,7 +556,16 @@ class ResultsContainer(QWidget):
 
         for file_info in group.files:
             file_data = file_info.to_dict()
-            card = DuplicateCard(file_data)
+            is_dup = (file_info.status == FileStatus.DUPLICATE)
+            if is_dup:
+                if selected_paths is None:
+                    is_selected = True
+                else:
+                    is_selected = os.path.normpath(file_info.path) in selected_paths
+            else:
+                is_selected = False
+
+            card = DuplicateCard(file_data, selected_for_delete=is_selected)
 
             # Listen for checkbox selection changes
             card.selection_changed.connect(self._handle_card_selection_changed)
@@ -349,8 +577,7 @@ class ResultsContainer(QWidget):
             cards_layout.addWidget(card, 1)
             card_list.append(card)
 
-            # Initially select all files flagged as Duplicate for deletion
-            if file_info.status == FileStatus.DUPLICATE:
+            if is_dup and is_selected:
                 self.selected_files[file_info.path] = file_data
 
         self.group_card_widgets[group.group_id] = card_list
@@ -389,7 +616,7 @@ class ResultsContainer(QWidget):
         if index < 0:
             return
 
-        # Re-create group frame
+        # Re-create group frame (new duplicates default to selected)
         group_number = list(self.group_frames.keys()).index(group.group_id) + 1
         new_frame = self._create_group_frame(group_number, group)
 
@@ -408,14 +635,25 @@ class ResultsContainer(QWidget):
         for group in self.duplicate_groups:
             group.apply_heuristic(heuristic)
 
+        base_stats = self.current_stats
+        total_scanned = (
+            base_stats.total_files_scanned
+            if base_stats
+            else sum(len(g.files) for g in self.duplicate_groups)
+        )
+        total_size = base_stats.total_size_scanned_bytes if base_stats else 0
+        duration = base_stats.duration_seconds if base_stats else 0.0
+
         # Re-render all groups with the new retention choices
         self.set_results(
             self.duplicate_groups,
             ScanStats(
-                total_files_scanned=sum(len(g.files) for g in self.duplicate_groups),
+                total_files_scanned=total_scanned,
+                total_size_scanned_bytes=total_size,
                 duplicate_groups_count=len(self.duplicate_groups),
                 duplicate_files_count=sum(len(g.files) - 1 for g in self.duplicate_groups),
                 wasted_space_bytes=sum(g.wasted_size_bytes for g in self.duplicate_groups),
+                duration_seconds=duration,
             ),
         )
 
@@ -439,24 +677,28 @@ class ResultsContainer(QWidget):
         now contain fewer than 2 files, and updates all counters and metrics.
         """
         deleted_paths: Set[str] = {
-            os.path.normpath(res.file_path)
+            os.path.normcase(os.path.normpath(res.file_path))
             for res in deletion_results
             if res.success
         }
 
         if not deleted_paths:
+            self.action_bar.update_selection(list(self.selected_files.values()))
             return
 
         # Prune deleted paths from selected files
-        for path in deleted_paths:
-            self.selected_files.pop(path, None)
+        for path in list(self.selected_files.keys()):
+            if os.path.normcase(os.path.normpath(path)) in deleted_paths:
+                self.selected_files.pop(path, None)
+
+        remaining_selected = {os.path.normpath(p) for p in self.selected_files.keys()}
 
         # Update groups
         remaining_groups: List[DuplicateGroup] = []
         for group in self.duplicate_groups:
             group.files = [
                 f for f in group.files
-                if os.path.normpath(f.path) not in deleted_paths
+                if os.path.normcase(os.path.normpath(f.path)) not in deleted_paths
             ]
             # Only groups with 2 or more files remain duplicates
             if len(group.files) >= 2:
@@ -465,16 +707,28 @@ class ResultsContainer(QWidget):
                 if not has_keep:
                     group.files[0].status = FileStatus.KEEP
                     group.group_name = group.files[0].name
+                    remaining_selected.discard(os.path.normpath(group.files[0].path))
                 remaining_groups.append(group)
 
+        base_stats = self.current_stats
+        total_scanned = (
+            base_stats.total_files_scanned
+            if base_stats
+            else sum(len(g.files) for g in remaining_groups)
+        )
+        total_size = base_stats.total_size_scanned_bytes if base_stats else 0
+        duration = base_stats.duration_seconds if base_stats else 0.0
+
         updated_stats = ScanStats(
-            total_files_scanned=sum(len(g.files) for g in remaining_groups),
+            total_files_scanned=total_scanned,
+            total_size_scanned_bytes=total_size,
             duplicate_groups_count=len(remaining_groups),
             duplicate_files_count=sum(len(g.files) - 1 for g in remaining_groups),
             wasted_space_bytes=sum(g.wasted_size_bytes for g in remaining_groups),
+            duration_seconds=duration,
         )
 
-        self.set_results(remaining_groups, updated_stats)
+        self.set_results(remaining_groups, updated_stats, selected_paths=remaining_selected)
 
     def handle_delete_requested(self, files: list) -> None:
         """Forward delete request to MainWindow for confirmation dialog and execution."""

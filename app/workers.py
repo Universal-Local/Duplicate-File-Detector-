@@ -105,11 +105,13 @@ class DeleteWorker(QThread):
         self,
         files_to_delete: List[Dict[str, Any]],
         protected_paths: Optional[Set[str]] = None,
+        require_identity_hash: bool = False,
         parent=None,
     ):
         super().__init__(parent)
         self.files_to_delete = files_to_delete
         self.protected_paths = protected_paths or set()
+        self.require_identity_hash = require_identity_hash
         self._cancel_requested: bool = False
         self._last_progress_time: float = 0.0
         self._throttle_interval_sec: float = 0.03  # 30ms throttling
@@ -140,6 +142,7 @@ class DeleteWorker(QThread):
                 protected_paths=self.protected_paths,
                 progress_cb=on_progress,
                 cancel_cb=self.is_cancelled,
+                require_identity_hash=self.require_identity_hash,
             )
 
             if self.is_cancelled():

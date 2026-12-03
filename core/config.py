@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -76,7 +77,9 @@ def validate_settings(
     # Validate folder names
     invalid_folder_chars = set(r'<>:"/\|?*')
     for folder in excluded_folders:
-        if any(c in folder for c in invalid_folder_chars):
+        if folder in {".", ".."}:
+            errors.append(f"Folder name '{folder}' is not a valid exclusion name.")
+        elif any(c in folder for c in invalid_folder_chars):
             errors.append(f"Folder name '{folder}' contains prohibited path characters.")
 
     return len(errors) == 0, errors
@@ -107,7 +110,13 @@ def sanitize_folders(raw_folders: List[str]) -> Set[str]:
 
 def load_settings(config_path: Optional[Path] = None) -> ScanSettings:
     """Load settings from JSON file or return defaults if file is missing/invalid."""
-    path = config_path or get_default_config_path()
+    try:
+        path = config_path or get_default_config_path()
+    except OSError:
+        return ScanSettings(
+            excluded_folders=set(DEFAULT_EXCLUDED_FOLDERS),
+            excluded_extensions=set(DEFAULT_EXCLUDED_EXTENSIONS),
+        )
 
     if not path.exists():
         return ScanSettings(
@@ -164,8 +173,9 @@ def save_settings(settings: ScanSettings, config_path: Optional[Path] = None) ->
     if not is_valid:
         return False, errors
 
-    path = config_path or get_default_config_path()
     try:
+        path = config_path or get_default_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "min_size_bytes": settings.min_size_bytes,
             "max_size_bytes": settings.max_size_bytes,
@@ -178,3 +188,62 @@ def save_settings(settings: ScanSettings, config_path: Optional[Path] = None) ->
         return True, []
     except OSError as exc:
         return False, [f"Failed to write settings file: {exc}"]
+
+
+def resolve_standard_folders(home_dir: Optional[Path] = None) -> Dict[str, str]:
+    """Resolve user Downloads, Pictures, and Documents folder paths.
+
+    On Windows, queries User Shell Folders so redirected folders (e.g. OneDrive)
+    are resolved accurately, falling back to Path.home() / <folder>.
+    """
+    base_home = home_dir or Path.home()
+    defaults = {
+        "Downloads": str(base_home / "Downloads"),
+        "Pictures": str(base_home / "Pictures"),
+        "Documents": str(base_home / "Documents"),
+    }
+
+    if home_dir is not None or sys.platform != "win32":
+        return {k: os.path.normpath(v) for k, v in defaults.items()}
+
+    registry_keys = {
+        "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+        "Pictures": "My Pictures",
+        "Documents": "Personal",
+    }
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            for section, value_name in registry_keys.items():
+                try:
+                    raw_val, _ = winreg.QueryValueEx(key, value_name)
+                    if raw_val:
+                        expanded = os.path.expandvars(str(raw_val))
+                        defaults[section] = os.path.normpath(expanded)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    return {k: os.path.normpath(v) for k, v in defaults.items()}
+
+
+def check_folder_accessible(folder_path: str) -> Tuple[bool, str]:
+    """Check whether a folder exists and can be listed cleanly."""
+    norm_path = os.path.normpath(folder_path)
+    if not os.path.exists(norm_path):
+        return False, f"The folder does not exist:\n{norm_path}"
+    if not os.path.isdir(norm_path):
+        return False, f"The path is not a directory:\n{norm_path}"
+    try:
+        with os.scandir(norm_path):
+            pass
+        return True, ""
+    except PermissionError:
+        return False, f"Access denied: insufficient permissions to read:\n{norm_path}"
+    except OSError as exc:
+        return False, f"Folder is inaccessible ({exc}):\n{norm_path}"
